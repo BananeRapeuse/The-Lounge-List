@@ -448,6 +448,8 @@ if (method_is_post()) {
                 ':password_hash' => password_hash($newPassword, PASSWORD_DEFAULT),
                 ':id' => (int) $user['id'],
             ]);
+            remember_tokens_revoke_user((int) $user['id']);
+            remember_token_issue((int) $user['id']);
             flash('success', t('account.success_password'));
             redirect('account.php');
         } else {
@@ -457,7 +459,7 @@ if (method_is_post()) {
     }
 }
 
-$stmt = db()->prepare('SELECT id, type, list_key, demon_name, progress, enjoyment, video_url, status, created_at, reviewed_at
+$stmt = db()->prepare('SELECT id, type, list_key, demon_name, progress, progress_start, enjoyment, video_url, status, created_at, reviewed_at
                        FROM submissions
                        WHERE submitted_by_user_id = :user_id
                        ORDER BY created_at DESC

@@ -963,6 +963,12 @@ if (method_is_post()) {
             $updateSql .= ' WHERE id = :id AND role = "owner"';
             $update = $pdo->prepare($updateSql);
             $update->execute($parameters);
+            if ($newPassword !== '') {
+                remember_tokens_revoke_user($userId);
+                if ($userId === (int) (current_user()['id'] ?? 0)) {
+                    remember_token_issue($userId);
+                }
+            }
             flash('success', t('admin.site_settings_owner_saved'));
         } catch (Throwable $throwable) {
             flash('error', $throwable->getMessage());
@@ -3051,6 +3057,7 @@ if (method_is_post()) {
                 ':password_hash' => $passwordHash,
                 ':id' => $userId,
             ]);
+            remember_tokens_revoke_user($userId);
 
             if (users_has_login_lockout_columns()) {
                 login_clear_failed_attempts($userId);

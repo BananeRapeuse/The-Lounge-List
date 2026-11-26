@@ -65,6 +65,7 @@ if (method_is_post()) {
                 ':password_hash' => password_hash($password, PASSWORD_DEFAULT),
                 ':id' => (int) $resetUser['id'],
             ]);
+            remember_tokens_revoke_user((int) $resetUser['id']);
 
             email_clear_reset_token($pdo, (int) $resetUser['id']);
             if (users_has_login_lockout_columns($pdo)) {

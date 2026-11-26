@@ -88,10 +88,38 @@ function is_supported_theme(string $theme): bool
     return in_array($theme, ['light', 'dark'], true);
 }
 
+function theme_cookie_name(): string
+{
+    return 'DLTheme' . substr(app_session_scope(), 0, 12);
+}
+
+function theme_preference_cookie_set(string $theme): void
+{
+    if (!is_supported_theme($theme) || headers_sent()) {
+        return;
+    }
+
+    $params = session_status() === PHP_SESSION_ACTIVE ? session_get_cookie_params() : [];
+    setcookie(theme_cookie_name(), $theme, [
+        'expires' => time() + 60 * 60 * 24 * 365,
+        'path' => '/',
+        'secure' => (bool) ($params['secure'] ?? false),
+        'httponly' => true,
+        'samesite' => in_array($params['samesite'] ?? '', ['Lax', 'Strict', 'None'], true)
+            ? $params['samesite']
+            : 'Lax',
+    ]);
+    $_COOKIE[theme_cookie_name()] = $theme;
+}
+
 function current_theme(): string
 {
     $configured = strtolower(trim((string) config('app.theme', 'light')));
-    $selected = isset($_SESSION['theme']) ? strtolower(trim((string) $_SESSION['theme'])) : $configured;
+    $cookieTheme = strtolower(trim((string) ($_COOKIE[theme_cookie_name()] ?? '')));
+    $sessionTheme = strtolower(trim((string) ($_SESSION['theme'] ?? '')));
+    $selected = is_supported_theme($cookieTheme)
+        ? $cookieTheme
+        : (is_supported_theme($sessionTheme) ? $sessionTheme : $configured);
     return is_supported_theme($selected) ? $selected : 'light';
 }
 
@@ -3224,6 +3252,158 @@ function csrf_cookie_sync(): void
     $_COOKIE[csrf_cookie_name()] = $token;
 }
 
+function remember_cookie_name(): string
+{
+    return 'DLRemember' . substr(app_session_scope(), 0, 12);
+}
+
+function remember_cookie_set(string $value, int $expiresAt): void
+{
+    if (headers_sent()) {
+        return;
+    }
+
+    $params = session_status() === PHP_SESSION_ACTIVE ? session_get_cookie_params() : [];
+    setcookie(remember_cookie_name(), $value, [
+        'expires' => $expiresAt,
+        'path' => '/',
+        'secure' => (bool) ($params['secure'] ?? false),
+        'httponly' => true,
+        'samesite' => in_array($params['samesite'] ?? '', ['Lax', 'Strict', 'None'], true)
+            ? $params['samesite']
+            : 'Lax',
+    ]);
+    $_COOKIE[remember_cookie_name()] = $value;
+}
+
+function remember_cookie_clear(): void
+{
+    if (!headers_sent()) {
+        $params = session_status() === PHP_SESSION_ACTIVE ? session_get_cookie_params() : [];
+        setcookie(remember_cookie_name(), '', [
+            'expires' => time() - 3600,
+            'path' => '/',
+            'secure' => (bool) ($params['secure'] ?? false),
+            'httponly' => true,
+            'samesite' => in_array($params['samesite'] ?? '', ['Lax', 'Strict', 'None'], true)
+                ? $params['samesite']
+                : 'Lax',
+        ]);
+    }
+    unset($_COOKIE[remember_cookie_name()]);
+}
+
+function remember_token_issue(int $userId): void
+{
+    if ($userId < 1) {
+        return;
+    }
+
+    try {
+        $pdo = db();
+        $pdo->prepare('DELETE FROM user_remember_tokens WHERE expires_at <= UTC_TIMESTAMP()')->execute();
+        $selector = bin2hex(random_bytes(16));
+        $validator = bin2hex(random_bytes(32));
+        $expiresAt = time() + 60 * 60 * 24 * 365;
+        $insert = $pdo->prepare('INSERT INTO user_remember_tokens (selector, user_id, validator_hash, expires_at)
+                                 VALUES (:selector, :user_id, :validator_hash, DATE_ADD(UTC_TIMESTAMP(), INTERVAL 365 DAY))');
+        $insert->execute([
+            ':selector' => $selector,
+            ':user_id' => $userId,
+            ':validator_hash' => hash('sha256', $validator),
+        ]);
+        $_SESSION[app_session_key('remember_selector')] = $selector;
+        remember_cookie_set($selector . ':' . $validator, $expiresAt);
+    } catch (Throwable) {
+        remember_cookie_clear();
+    }
+}
+
+function remember_token_revoke(): void
+{
+    $selector = (string) ($_SESSION[app_session_key('remember_selector')] ?? '');
+    $cookie = (string) ($_COOKIE[remember_cookie_name()] ?? '');
+    if (preg_match('/^([a-f0-9]{32}):[a-f0-9]{64}$/', $cookie, $matches) === 1) {
+        $selector = $matches[1];
+    }
+
+    if (preg_match('/^[a-f0-9]{32}$/', $selector) === 1) {
+        try {
+            $stmt = db()->prepare('DELETE FROM user_remember_tokens WHERE selector = :selector');
+            $stmt->execute([':selector' => $selector]);
+        } catch (Throwable) {
+        }
+    }
+
+    unset($_SESSION[app_session_key('remember_selector')]);
+    remember_cookie_clear();
+}
+
+function remember_tokens_revoke_user(int $userId): void
+{
+    if ($userId < 1) {
+        return;
+    }
+
+    try {
+        $stmt = db()->prepare('DELETE FROM user_remember_tokens WHERE user_id = :user_id');
+        $stmt->execute([':user_id' => $userId]);
+    } catch (Throwable) {
+    }
+}
+
+function remember_user_restore(): bool
+{
+    $cookie = (string) ($_COOKIE[remember_cookie_name()] ?? '');
+    if (preg_match('/^([a-f0-9]{32}):([a-f0-9]{64})$/', $cookie, $matches) !== 1) {
+        return false;
+    }
+
+    [, $selector, $validator] = $matches;
+    try {
+        $pdo = db();
+        $pdo->beginTransaction();
+        $stmt = $pdo->prepare('SELECT user_id, validator_hash
+                               FROM user_remember_tokens
+                               WHERE selector = :selector AND expires_at > UTC_TIMESTAMP()
+                               LIMIT 1 FOR UPDATE');
+        $stmt->execute([':selector' => $selector]);
+        $token = $stmt->fetch();
+        if ($token === false || !hash_equals((string) $token['validator_hash'], hash('sha256', $validator))) {
+            $pdo->rollBack();
+            remember_cookie_clear();
+            return false;
+        }
+
+        $newValidator = bin2hex(random_bytes(32));
+        $expiresAt = time() + 60 * 60 * 24 * 365;
+        $update = $pdo->prepare('UPDATE user_remember_tokens
+                                 SET validator_hash = :validator_hash,
+                                     expires_at = DATE_ADD(UTC_TIMESTAMP(), INTERVAL 365 DAY),
+                                     last_used_at = CURRENT_TIMESTAMP()
+                                 WHERE selector = :selector');
+        $update->execute([
+            ':validator_hash' => hash('sha256', $newValidator),
+            ':selector' => $selector,
+        ]);
+        $pdo->commit();
+
+        if (session_status() === PHP_SESSION_ACTIVE) {
+            session_regenerate_id(true);
+        }
+        $_SESSION[app_session_key('auth_context')] = app_session_scope();
+        $_SESSION[app_session_key('user_id')] = (int) $token['user_id'];
+        $_SESSION[app_session_key('remember_selector')] = $selector;
+        remember_cookie_set($selector . ':' . $newValidator, $expiresAt);
+        return true;
+    } catch (Throwable) {
+        if (isset($pdo) && $pdo instanceof PDO && $pdo->inTransaction()) {
+            $pdo->rollBack();
+        }
+        return false;
+    }
+}
+
 function validate_csrf(?string $token): bool
 {
     return is_string($token) && $token !== '' && hash_equals(csrf_token(), $token);
@@ -3557,13 +3737,27 @@ function current_user(): ?array
     $storedContext = (string) ($_SESSION[$contextKey] ?? '');
     if ($storedContext === '' || !hash_equals($expectedContext, $storedContext)) {
         unset($_SESSION[$userIdKey], $_SESSION[$contextKey]);
-        return null;
+        if (!remember_user_restore()) {
+            return null;
+        }
     }
 
     $userId = (int) ($_SESSION[$userIdKey] ?? 0);
     if ($userId < 1) {
         unset($_SESSION[$userIdKey], $_SESSION[$contextKey]);
-        return null;
+        if (!remember_user_restore()) {
+            return null;
+        }
+        $userId = (int) ($_SESSION[$userIdKey] ?? 0);
+        if ($userId < 1) {
+            return null;
+        }
+    }
+
+    $rememberCookie = (string) ($_COOKIE[remember_cookie_name()] ?? '');
+    $rememberSelector = (string) ($_SESSION[app_session_key('remember_selector')] ?? '');
+    if ($rememberSelector === '' && preg_match('/^[a-f0-9]{32}:[a-f0-9]{64}$/', $rememberCookie) !== 1) {
+        remember_token_issue($userId);
     }
 
     try {
@@ -3704,6 +3898,7 @@ function users_record_last_ip(int $userId, ?string $ip = null): void
 
 function login_user(array $user): void
 {
+    remember_token_revoke();
     if (session_status() === PHP_SESSION_ACTIVE) {
         session_regenerate_id(true);
     }
@@ -3713,10 +3908,12 @@ function login_user(array $user): void
     unset($_SESSION['user_id']);
     $_SESSION[app_session_key('auth_context')] = app_session_scope();
     $_SESSION[app_session_key('user_id')] = (int) $user['id'];
+    remember_token_issue((int) $user['id']);
 }
 
 function logout_user(): void
 {
+    remember_token_revoke();
     unset(
         $_SESSION[app_session_key('user_id')],
         $_SESSION[app_session_key('auth_context')],

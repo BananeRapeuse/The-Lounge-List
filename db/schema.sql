@@ -297,6 +297,21 @@ CREATE TABLE `users` (
 -- --------------------------------------------------------
 
 --
+-- Persistent login tokens, stored as one-way validator hashes
+--
+
+CREATE TABLE `user_remember_tokens` (
+  `selector` char(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  `user_id` int(10) UNSIGNED NOT NULL,
+  `validator_hash` char(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  `expires_at` datetime NOT NULL,
+  `created_at` timestamp NOT NULL DEFAULT current_timestamp(),
+  `last_used_at` timestamp NULL DEFAULT NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+
+-- --------------------------------------------------------
+
+--
 -- Cấu trúc bảng cho bảng `user_list_points`
 --
 
@@ -454,6 +469,13 @@ ALTER TABLE `users`
   ADD KEY `idx_users_points` (`points`),
   ADD KEY `idx_users_bonus_points` (`bonus_points`),
   ADD KEY `idx_users_last_ip` (`last_ip`);
+
+--
+-- Indexes for persistent login tokens
+--
+ALTER TABLE `user_remember_tokens`
+  ADD PRIMARY KEY (`selector`),
+  ADD KEY `idx_user_remember_tokens_user_expiry` (`user_id`,`expires_at`);
 
 -- Chỉ mục cho bảng `user_list_points`
 ALTER TABLE `user_list_points`
@@ -630,6 +652,12 @@ ALTER TABLE `user_badges`
   ADD CONSTRAINT `fk_user_badges_assigned_by` FOREIGN KEY (`assigned_by_user_id`) REFERENCES `users` (`id`) ON DELETE SET NULL,
   ADD CONSTRAINT `fk_user_badges_badge` FOREIGN KEY (`badge_id`) REFERENCES `badges` (`id`) ON DELETE CASCADE,
   ADD CONSTRAINT `fk_user_badges_user` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE;
+
+--
+-- Foreign keys for persistent login tokens
+--
+ALTER TABLE `user_remember_tokens`
+  ADD CONSTRAINT `fk_user_remember_tokens_user` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE;
 COMMIT;
 
 /*!40101 SET CHARACTER_SET_CLIENT=@OLD_CHARACTER_SET_CLIENT */;

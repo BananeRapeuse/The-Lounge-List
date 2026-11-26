@@ -121,7 +121,7 @@ function schema_apply_users_role_enum(PDO $pdo): void
 
 function schema_target_version(): string
 {
-    return '2026-11-incompletion-runs';
+    return '2026-11-persistent-login-theme-cookie';
 }
 
 function schema_migrate_independent_lists(PDO $pdo, array &$logs): void
@@ -304,6 +304,9 @@ function schema_needs_update(PDO $pdo): bool
         return true;
     }
     if (!schema_table_exists($pdo, 'ip_bans')) {
+        return true;
+    }
+    if (!schema_table_exists($pdo, 'user_remember_tokens')) {
         return true;
     }
     if (!schema_idx_exists($pdo, 'users', 'idx_users_bonus_points')) {
@@ -588,6 +591,21 @@ function run_schema_update(PDO $pdo): array
     if (!schema_idx_exists($pdo, 'users', 'idx_users_bonus_points')) {
         $pdo->exec('ALTER TABLE users ADD INDEX idx_users_bonus_points (bonus_points)');
         $logs[] = '[OK] Added idx_users_bonus_points';
+    }
+
+    if (!schema_table_exists($pdo, 'user_remember_tokens')) {
+        $pdo->exec("CREATE TABLE user_remember_tokens (
+            selector CHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+            user_id INT UNSIGNED NOT NULL,
+            validator_hash CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+            expires_at DATETIME NOT NULL,
+            created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            last_used_at TIMESTAMP NULL DEFAULT NULL,
+            PRIMARY KEY (selector),
+            KEY idx_user_remember_tokens_user_expiry (user_id, expires_at),
+            CONSTRAINT fk_user_remember_tokens_user FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
+        $logs[] = '[OK] Added user_remember_tokens table';
     }
 
     if (!schema_table_exists($pdo, 'ip_bans')) {

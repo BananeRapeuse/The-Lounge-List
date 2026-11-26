@@ -151,6 +151,9 @@ if (!$isApiBootstrap && isset($_GET['lang']) && is_string($_GET['lang']) && is_s
 }
 if (!$isApiBootstrap && isset($_GET['theme']) && is_string($_GET['theme']) && is_supported_theme($_GET['theme'])) {
     $_SESSION['theme'] = $_GET['theme'];
+    theme_preference_cookie_set($_GET['theme']);
+} elseif (!$isApiBootstrap && !is_supported_theme((string) ($_COOKIE[theme_cookie_name()] ?? ''))) {
+    theme_preference_cookie_set(current_theme());
 }
 
 require_once __DIR__ . '/includes/db.php';
