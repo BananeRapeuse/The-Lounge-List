@@ -121,7 +121,7 @@ function schema_apply_users_role_enum(PDO $pdo): void
 
 function schema_target_version(): string
 {
-    return '2026-11-independent-lists';
+    return '2026-11-incompletion-runs';
 }
 
 function schema_migrate_independent_lists(PDO $pdo, array &$logs): void
@@ -406,6 +406,12 @@ function schema_needs_update(PDO $pdo): bool
         return true;
     }
     if (!schema_col_exists($pdo, 'submissions', 'enjoyment')) {
+        return true;
+    }
+    if (!schema_col_exists($pdo, 'completions', 'progress_start')
+        || !schema_col_exists($pdo, 'completions', 'run_type')
+        || !schema_col_exists($pdo, 'submissions', 'progress_start')
+        || !schema_idx_exists($pdo, 'completions', 'uq_completions_demon_player_run')) {
         return true;
     }
     if (!schema_col_exists($pdo, 'demons', 'comments_disabled')) {
@@ -712,6 +718,27 @@ function run_schema_update(PDO $pdo): array
         $logs[] = '[OK] Added submissions.enjoyment';
     }
     $pdo->exec('ALTER TABLE submissions MODIFY COLUMN enjoyment TINYINT UNSIGNED NULL');
+
+    if (!schema_col_exists($pdo, 'completions', 'progress_start')) {
+        $pdo->exec('ALTER TABLE completions ADD COLUMN progress_start TINYINT UNSIGNED NOT NULL DEFAULT 0 AFTER progress');
+        $logs[] = '[OK] Added completions.progress_start';
+    }
+    if (!schema_col_exists($pdo, 'completions', 'run_type')) {
+        $pdo->exec("ALTER TABLE completions ADD COLUMN run_type ENUM('from_zero','startpos') NOT NULL DEFAULT 'from_zero' AFTER progress_start");
+        $logs[] = '[OK] Added completions.run_type';
+    }
+    if (!schema_col_exists($pdo, 'submissions', 'progress_start')) {
+        $pdo->exec('ALTER TABLE submissions ADD COLUMN progress_start TINYINT UNSIGNED NOT NULL DEFAULT 0 AFTER progress');
+        $logs[] = '[OK] Added submissions.progress_start';
+    }
+    if (schema_idx_exists($pdo, 'completions', 'uq_completions_demon_player')) {
+        $pdo->exec('ALTER TABLE completions DROP INDEX uq_completions_demon_player');
+        $logs[] = '[OK] Removed legacy completion uniqueness index';
+    }
+    if (!schema_idx_exists($pdo, 'completions', 'uq_completions_demon_player_run')) {
+        $pdo->exec('ALTER TABLE completions ADD UNIQUE KEY uq_completions_demon_player_run (demon_id, list_key, player, run_type)');
+        $logs[] = '[OK] Added per-run completion uniqueness index';
+    }
 
     if (!schema_table_exists($pdo, 'demon_level_info_values')) {
         $pdo->exec(

@@ -135,7 +135,7 @@ $demons = $pdo->query('SELECT ' . implode(', ', $demonSelectFields) . '
                        ORDER BY position ASC')->fetchAll();
 $demons = demonlist_apply_list_context($demons, $activeList);
 
-$recordsStmt = $pdo->prepare('SELECT demon_id, player, progress, enjoyment
+$recordsStmt = $pdo->prepare('SELECT demon_id, player, progress, progress_start, enjoyment
                               FROM completions
                               WHERE list_key = :list_key
                               ORDER BY created_at DESC');
@@ -315,11 +315,15 @@ foreach ($records as $record) {
     $isRatedPlusOnly = false;
 
     $progress = (int) ($record['progress'] ?? 0);
-    if ($progress < $requirement) {
+    $progressStart = $activeList === 'incompletion' ? max(0, (int) ($record['progress_start'] ?? 0)) : 0;
+    $amplitude = max(0, $progress - $progressStart);
+    if ($activeList !== 'incompletion' && $progress < $requirement) {
         continue;
     }
 
-    $score = $isRankedEntry ? pointercrate_score($position, $requirement, $progress) : 0.0;
+    $score = $activeList === 'incompletion'
+        ? demonlist_beaten_score($position) * ($amplitude / 100)
+        : ($isRankedEntry ? pointercrate_score($position, $requirement, $progress) : 0.0);
 
     $playersByKey[$key]['total_records']++;
     if ($record['enjoyment'] !== null) {
@@ -330,15 +334,15 @@ foreach ($records as $record) {
         }
     }
     if ($isRankedEntry) {
-        $playersByKey[$key]['score'] += $score;
         $existingScore = (float) ($playersByKey[$key]['completion_scores'][$demonId] ?? 0.0);
         if ($score > $existingScore) {
+            $playersByKey[$key]['score'] += $score - $existingScore;
             $playersByKey[$key]['completion_scores'][$demonId] = $score;
         }
     }
 
     $listBucket = $activeList;
-    if ($progress >= 100) {
+    if ($activeList === 'incompletion' ? ($progressStart === 0 && $progress >= 100) : $progress >= 100) {
         $playersByKey[$key]['total_completions']++;
         $playersByKey[$key]['main_records']++;
 
@@ -358,14 +362,18 @@ foreach ($records as $record) {
         }
     } else {
         $playersByKey[$key]['total_progress_records']++;
-        $playersByKey[$key]['progress_on'][$demonId] = [
-            'id' => $demonId,
-            'name' => $demonName,
-            'position' => $position,
-            'is_ratedplus_only' => $isRatedPlusOnly,
-            'label' => $demonName . ' (' . $progress . '%)',
-            'url' => demonlist_list_url((string) $position, $activeList),
-        ];
+        $existingProgress = $playersByKey[$key]['progress_on'][$demonId] ?? null;
+        if ($existingProgress === null || $amplitude > (int) ($existingProgress['amplitude'] ?? 0)) {
+            $playersByKey[$key]['progress_on'][$demonId] = [
+                'id' => $demonId,
+                'name' => $demonName,
+                'position' => $position,
+                'is_ratedplus_only' => $isRatedPlusOnly,
+                'label' => $demonName . ' (' . ($activeList === 'incompletion' ? $progressStart . '–' : '') . $progress . '%)',
+                'amplitude' => $amplitude,
+                'url' => demonlist_list_url((string) $position, $activeList),
+            ];
+        }
     }
 }
 

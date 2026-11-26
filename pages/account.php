@@ -774,7 +774,7 @@ render_header(t('account.title'), 'account');
                         <td>#<?= (int) $item['id'] ?></td>
                         <td><?= e((string) $item['type']) ?></td>
                 <td><?= e(demonlist_list_label((string) ($item['list_key'] ?? 'main'))) ?> · <?= e((string) $item['demon_name']) ?></td>
-                        <td><?= $item['progress'] !== null ? (int) $item['progress'] . '%' : '-' ?></td>
+                        <td><?= $item['progress'] !== null ? (demonlist_normalize_list((string) ($item['list_key'] ?? 'main')) === 'incompletion' ? (int) ($item['progress_start'] ?? 0) . '–' : '') . (int) $item['progress'] . '%' : '-' ?></td>
                         <td><?= $item['enjoyment'] !== null ? (int) $item['enjoyment'] . '/10' : '-' ?></td>
                         <td>
                             <span class="badge <?= $item['status'] === 'approved' ? 'success' : ($item['status'] === 'rejected' ? 'error' : '') ?>">

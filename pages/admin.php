@@ -3126,11 +3126,75 @@ if (method_is_post()) {
                 $demonId = (int) $targetDemon['id'];
 
                 $progress = max(1, min(100, (int) ($submission['progress'] ?? 100)));
+                $progressStart = demonlist_normalize_list((string) ($submission['list_key'] ?? 'main')) === 'incompletion'
+                    ? max(0, min(99, (int) ($submission['progress_start'] ?? 0)))
+                    : 0;
+                if ($progressStart >= $progress) {
+                    throw new RuntimeException('The run end must be greater than its start.');
+                }
                 $submittedEnjoyment = $submission['enjoyment'] !== null ? max(0, min(10, (int) $submission['enjoyment'])) : null;
                 $candidateVideo = (string) ($submission['video_url'] ?? '');
                 $submittedVideo = valid_http_url($candidateVideo) ? $candidateVideo : '#';
                 $submittedNotes = trim((string) ($submission['notes'] ?? ''));
 
+                if (demonlist_normalize_list((string) ($submission['list_key'] ?? 'main')) === 'incompletion') {
+                    $runType = $progressStart === 0 ? 'from_zero' : 'startpos';
+                    $amplitude = $progress - $progressStart;
+                    $existingStmt = $pdo->prepare('SELECT id, progress, progress_start, enjoyment, video_url, notes, placement
+                                                   FROM completions
+                                                   WHERE demon_id = :demon_id AND list_key = :list_key AND player = :player AND run_type = :run_type
+                                                   LIMIT 1');
+                    $existingStmt->execute([
+                        ':demon_id' => $demonId,
+                        ':list_key' => 'incompletion',
+                        ':player' => $submissionPlayer,
+                        ':run_type' => $runType,
+                    ]);
+                    $existing = $existingStmt->fetch();
+
+                    if ($existing !== false) {
+                        $oldAmplitude = (int) ($existing['progress'] ?? 0) - (int) ($existing['progress_start'] ?? 0);
+                        if ($amplitude > $oldAmplitude) {
+                            $updateRecord = $pdo->prepare('UPDATE completions
+                                SET video_url = :video_url, progress = :progress, progress_start = :progress_start,
+                                    enjoyment = :enjoyment, notes = :notes
+                                WHERE id = :id');
+                            $updateRecord->execute([
+                                ':video_url' => $submittedVideo,
+                                ':progress' => $progress,
+                                ':progress_start' => $progressStart,
+                                ':enjoyment' => $submittedEnjoyment,
+                                ':notes' => $submittedNotes !== '' ? $submittedNotes : null,
+                                ':id' => (int) $existing['id'],
+                            ]);
+                            $recordWebhookFields[] = ['name' => 'Record Action', 'value' => 'Improved In-Completion run #' . (int) $existing['id'], 'inline' => false];
+                            $recordWebhookFields[] = ['name' => 'Run', 'value' => $progressStart . '–' . $progress . '% (' . $amplitude . '%)', 'inline' => true];
+                        } else {
+                            $recordWebhookFields[] = ['name' => 'Record Action', 'value' => 'Existing In-Completion run kept (best amplitude is ' . $oldAmplitude . '%).', 'inline' => false];
+                        }
+                    } else {
+                        $placementStmt = $pdo->prepare('SELECT COALESCE(MAX(placement), 0) + 1 FROM completions WHERE demon_id = :demon_id AND list_key = :list_key');
+                        $placementStmt->execute([':demon_id' => $demonId, ':list_key' => 'incompletion']);
+                        $nextPlacement = (int) $placementStmt->fetchColumn();
+                        $insertCompletion = $pdo->prepare('INSERT INTO completions
+                            (demon_id, list_key, player, video_url, progress, progress_start, run_type, enjoyment, placement, notes)
+                            VALUES (:demon_id, :list_key, :player, :video_url, :progress, :progress_start, :run_type, :enjoyment, :placement, :notes)');
+                        $insertCompletion->execute([
+                            ':demon_id' => $demonId,
+                            ':list_key' => 'incompletion',
+                            ':player' => $submissionPlayer,
+                            ':video_url' => $submittedVideo,
+                            ':progress' => $progress,
+                            ':progress_start' => $progressStart,
+                            ':run_type' => $runType,
+                            ':enjoyment' => $submittedEnjoyment,
+                            ':placement' => $nextPlacement,
+                            ':notes' => $submittedNotes !== '' ? $submittedNotes : null,
+                        ]);
+                        $recordWebhookFields[] = ['name' => 'Record Action', 'value' => 'Created In-Completion run #' . (int) $pdo->lastInsertId(), 'inline' => false];
+                        $recordWebhookFields[] = ['name' => 'Run', 'value' => $progressStart . '–' . $progress . '% (' . $amplitude . '%)', 'inline' => true];
+                    }
+                } else {
                 $existingStmt = $pdo->prepare('SELECT id, progress, enjoyment, video_url, notes, placement FROM completions WHERE demon_id = :demon_id AND list_key = :list_key AND player = :player LIMIT 1');
                 $existingStmt->execute([
                     ':demon_id' => $demonId,
@@ -3267,6 +3331,7 @@ if (method_is_post()) {
                         'inline' => true,
                     ];
                 }
+                }
             }
 
             $updateStmt = $pdo->prepare('UPDATE submissions
@@ -3279,6 +3344,10 @@ if (method_is_post()) {
                 ':review_note' => $reviewNote !== '' ? $reviewNote : null,
                 ':id' => $submissionId,
             ]);
+
+            if ($decision === 'approved') {
+                demonlist_sync_user_points($pdo);
+            }
 
             $pdo->commit();
             admin_notify_submission_reviewed($submission, $decision, $reviewNote, $submissionPlayer, $recordWebhookFields);
@@ -5287,7 +5356,7 @@ $siteOwner = current_user() ?? [];
             <dl class="key-value compact">
                 <div><dt><?= e(t('common.submitter')) ?></dt><dd><?= e((string) ($item['submitter_username'] ?: $item['player'] ?: t('common.unknown'))) ?></dd></div>
                 <div><dt><?= e(t('common.demon')) ?></dt><dd><?= e(demonlist_list_label((string) ($item['list_key'] ?? 'main'))) ?> · <?= e((string) $item['demon_name']) ?></dd></div>
-                <div><dt><?= e(t('common.progress')) ?></dt><dd><?= $item['progress'] !== null ? (int) $item['progress'] . '%' : '-' ?></dd></div>
+                <div><dt><?= e(t('common.progress')) ?></dt><dd><?= $item['progress'] !== null ? (demonlist_normalize_list((string) ($item['list_key'] ?? 'main')) === 'incompletion' ? (int) ($item['progress_start'] ?? 0) . '–' : '') . (int) $item['progress'] . '%' : '-' ?></dd></div>
                 <div><dt><?= e(t('common.enjoyment')) ?></dt><dd><?= $item['enjoyment'] !== null ? (int) $item['enjoyment'] . '/10' : '-' ?></dd></div>
                 <div><dt><?= e(t('common.platform')) ?></dt><dd><?= e((string) ($item['platform'] ?: '-')) ?></dd></div>
                 <div><dt><?= e(t('admin.refresh')) ?></dt><dd><?= $item['refresh_rate'] !== null ? (int) $item['refresh_rate'] . 'Hz' : '-' ?></dd></div>

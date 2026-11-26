@@ -737,12 +737,12 @@ $completionsSql = $hasUserBannedColumn
        LEFT JOIN users u ON LOWER(u.username) = LOWER(c.player)
        WHERE c.demon_id = :id AND c.list_key = :list_key
          AND (u.id IS NULL OR COALESCE(u.is_banned, 0) = 0)
-       ORDER BY c.progress DESC, COALESCE(c.placement, 999999), c.created_at ASC'
+       ORDER BY (c.progress - c.progress_start) DESC, COALESCE(c.placement, 999999), c.created_at ASC'
     : 'SELECT c.*, u.country_code, ' . user_select_display_name_expression('u', 'username', 'display_name') . '
        FROM completions c
        LEFT JOIN users u ON LOWER(u.username) = LOWER(c.player)
        WHERE c.demon_id = :id AND c.list_key = :list_key
-       ORDER BY c.progress DESC, COALESCE(c.placement, 999999), c.created_at ASC';
+       ORDER BY (c.progress - c.progress_start) DESC, COALESCE(c.placement, 999999), c.created_at ASC';
 $completionsStmt = db()->prepare($completionsSql);
 $completionsStmt->execute([':id' => $id, ':list_key' => $activeList]);
 $completions = $completionsStmt->fetchAll();
@@ -1120,7 +1120,7 @@ render_header((string) $demon['name'], 'list', [
                                             <?= $playerFlag ?><a class="player-link" href="<?= e($playerProfileUrl) ?>" title="<?= e($playerName) ?>"><?= e($playerLabel) ?></a>
                                         </span>
                                     </td>
-                                    <td><?= $progress ?>%</td>
+                                    <td><?= $activeList === 'incompletion' ? (int) ($completion['progress_start'] ?? 0) . '–' : '' ?><?= $progress ?>%</td>
                                     <td><?= $completion['enjoyment'] !== null ? (int) $completion['enjoyment'] . '/10' : '-' ?></td>
                                     <td>
                                         <a class="link" target="_blank" rel="noreferrer" href="<?= e(safe_href_url((string) $completion['video_url'])) ?>">

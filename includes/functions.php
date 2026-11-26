@@ -2486,7 +2486,7 @@ function demonlist_sync_user_points(?PDO $pdo = null): array
         ];
     }
 
-    $completions = $pdo->query('SELECT demon_id, list_key, player, progress FROM completions')->fetchAll();
+    $completions = $pdo->query('SELECT demon_id, list_key, player, progress, progress_start FROM completions')->fetchAll();
     foreach ($completions as $completion) {
         $demonId = (int) ($completion['demon_id'] ?? 0);
         if ($demonId < 1 || !isset($demonById[$demonId])) {
@@ -2509,7 +2509,13 @@ function demonlist_sync_user_points(?PDO $pdo = null): array
             continue;
         }
         $progress = max(0, min(100, (int) ($completion['progress'] ?? 0)));
-        $score = demonlist_score($demon['position'], $demon['requirement'], $progress);
+        if ($listKey === 'incompletion') {
+            $progressStart = max(0, min(99, (int) ($completion['progress_start'] ?? 0)));
+            $amplitude = max(0, $progress - $progressStart);
+            $score = demonlist_beaten_score($demon['position']) * ($amplitude / 100);
+        } else {
+            $score = demonlist_score($demon['position'], $demon['requirement'], $progress);
+        }
         $existingScore = (float) ($completionScores[$userId][$listKey][$demonId] ?? 0.0);
         if ($score > $existingScore) {
             $completionScores[$userId][$listKey][$demonId] = $score;
@@ -2529,6 +2535,9 @@ function demonlist_sync_user_points(?PDO $pdo = null): array
         }
     }
     foreach ($demonById as $demonId => $demon) {
+        if ($demon['list_key'] === 'incompletion') {
+            continue;
+        }
         $verifierUserId = (int) ($demon['verifier_user_id'] ?? 0);
         if ($verifierUserId < 1 || !isset($storedPoints[$verifierUserId])) {
             $verifierNameKey = strtolower(trim((string) ($demon['verifier'] ?? '')));

@@ -28,6 +28,7 @@ $form = [
     'video_url' => '',
     'raw_footage_url' => '',
     'progress' => '100',
+    'progress_start' => '0',
     'enjoyment' => '',
     'platform' => 'PC',
     'refresh_rate' => '240',
@@ -79,6 +80,7 @@ if (method_is_post()) {
     $form['video_url'] = trim((string) ($_POST['video_url'] ?? ''));
     $form['raw_footage_url'] = trim((string) ($_POST['raw_footage_url'] ?? ''));
     $form['progress'] = trim((string) ($_POST['progress'] ?? '100'));
+    $form['progress_start'] = trim((string) ($_POST['progress_start'] ?? '0'));
     $form['enjoyment'] = trim((string) ($_POST['enjoyment'] ?? ''));
     $form['platform'] = trim((string) ($_POST['platform'] ?? 'PC'));
     $form['refresh_rate'] = trim((string) ($_POST['refresh_rate'] ?? '240'));
@@ -119,12 +121,15 @@ if (method_is_post()) {
         $errors[] = t('submit.error_raw');
     }
 
+    $progressStart = $submitList === 'incompletion' ? (int) $form['progress_start'] : 0;
     $progress = (int) $form['progress'];
-    if ($progress < 1 || $progress > 100) {
+    if (!ctype_digit($form['progress'])
+        || ($submitList === 'incompletion' && !ctype_digit($form['progress_start']))
+        || $progress < 1 || $progress > 100 || $progressStart < 0 || $progressStart >= $progress) {
         $errors[] = t('submit.error_progress');
     }
 
-    if ($demon !== null) {
+    if ($submitList !== 'incompletion' && $demon !== null) {
         $req = (int) $demon['requirement'];
         if ($progress < $req) {
             $errors[] = t('submit.error_requirement', ['requirement' => $req]);
@@ -157,9 +162,9 @@ if (method_is_post()) {
         rate_limit_record_failure($submitIpBucket, 10, 3600);
         $pdo = db();
         $insert = $pdo->prepare('INSERT INTO submissions
-            (list_key, type, demon_name, difficulty, publisher, player, submitted_by_user_id, video_url, raw_footage_url, platform, refresh_rate, progress, enjoyment, notes, status)
+            (list_key, type, demon_name, difficulty, publisher, player, submitted_by_user_id, video_url, raw_footage_url, platform, refresh_rate, progress, progress_start, enjoyment, notes, status)
             VALUES
-            (:list_key, "completion", :demon_name, NULL, NULL, :player, :submitted_by_user_id, :video_url, :raw_footage_url, :platform, :refresh_rate, :progress, :enjoyment, :notes, "pending")');
+            (:list_key, "completion", :demon_name, NULL, NULL, :player, :submitted_by_user_id, :video_url, :raw_footage_url, :platform, :refresh_rate, :progress, :progress_start, :enjoyment, :notes, "pending")');
 
         $insert->execute([
             ':list_key' => $submitList,
@@ -171,6 +176,7 @@ if (method_is_post()) {
             ':platform' => $form['platform'],
             ':refresh_rate' => $refreshRate,
             ':progress' => $progress,
+            ':progress_start' => $progressStart,
             ':enjoyment' => $enjoyment,
             ':notes' => $form['notes'] !== '' ? $form['notes'] : null,
         ]);
@@ -182,7 +188,7 @@ if (method_is_post()) {
             'fields' => [
                 ['name' => t('common.player'), 'value' => (string) $user['username'], 'inline' => true],
                 ['name' => t('common.demon'), 'value' => '#' . (int) $demon['position'] . ' - ' . (string) $demon['name'], 'inline' => true],
-                ['name' => t('common.progress'), 'value' => $progress . '%', 'inline' => true],
+                ['name' => t('common.progress'), 'value' => ($submitList === 'incompletion' ? $progressStart . '–' : '') . $progress . '%', 'inline' => true],
                 ['name' => t('common.enjoyment'), 'value' => $enjoyment !== null ? ($enjoyment . '/10') : '-', 'inline' => true],
                 ['name' => t('demon.video_proof'), 'value' => (string) $form['video_url'], 'inline' => false],
             ],
@@ -228,10 +234,24 @@ render_header(t('submit.title'), 'submit');
             </datalist>
         </label>
 
-        <label class="field">
-            <span><?= e(t('submit.progress')) ?></span>
-            <input type="number" min="1" max="100" name="progress" value="<?= e($form['progress']) ?>" required>
-        </label>
+        <?php if ($submitList === 'incompletion'): ?>
+            <div class="submit-run-details-grid">
+                <label class="field">
+                    <span>Départ (%)</span>
+                    <input type="number" min="0" max="99" name="progress_start" value="<?= e($form['progress_start']) ?>" required>
+                    <small class="muted">0 pour une run depuis le début, ou une startpos.</small>
+                </label>
+                <label class="field">
+                    <span>Arrivée (%)</span>
+                    <input type="number" min="1" max="100" name="progress" value="<?= e($form['progress']) ?>" required>
+                </label>
+            </div>
+        <?php else: ?>
+            <label class="field">
+                <span><?= e(t('submit.progress')) ?></span>
+                <input type="number" min="1" max="100" name="progress" value="<?= e($form['progress']) ?>" required>
+            </label>
+        <?php endif; ?>
 
         <label class="field">
             <span><?= e(t('submit.enjoyment')) ?></span>

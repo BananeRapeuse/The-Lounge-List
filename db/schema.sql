@@ -65,6 +65,8 @@ CREATE TABLE `completions` (
   `player` varchar(120) NOT NULL,
   `video_url` varchar(255) NOT NULL,
   `progress` tinyint(3) UNSIGNED NOT NULL DEFAULT 100,
+  `progress_start` tinyint(3) UNSIGNED NOT NULL DEFAULT 0,
+  `run_type` enum('from_zero','startpos') NOT NULL DEFAULT 'from_zero',
   `enjoyment` tinyint(3) UNSIGNED DEFAULT NULL,
   `placement` int(10) UNSIGNED DEFAULT NULL,
   `notes` text DEFAULT NULL,
@@ -245,6 +247,7 @@ CREATE TABLE `submissions` (
   `platform` varchar(50) DEFAULT NULL,
   `refresh_rate` int(10) UNSIGNED DEFAULT NULL,
   `progress` tinyint(3) UNSIGNED DEFAULT NULL,
+  `progress_start` tinyint(3) UNSIGNED NOT NULL DEFAULT 0,
   `enjoyment` tinyint(3) UNSIGNED DEFAULT NULL,
   `notes` text DEFAULT NULL,
   `status` enum('pending','approved','rejected') NOT NULL DEFAULT 'pending',
@@ -342,7 +345,7 @@ ALTER TABLE `badges`
 --
 ALTER TABLE `completions`
   ADD PRIMARY KEY (`id`),
-  ADD UNIQUE KEY `uq_completions_demon_player` (`demon_id`,`player`),
+  ADD UNIQUE KEY `uq_completions_demon_player_run` (`demon_id`,`list_key`,`player`,`run_type`),
   ADD KEY `idx_completions_demon` (`demon_id`),
   ADD KEY `idx_completions_player` (`player`);
 
