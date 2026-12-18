@@ -90,12 +90,17 @@ function api_dispatch(): never
                 '/api/v1/players/',
                 '/api/v1/players/ranking/',
                 '/api/v1/list_information/',
+                '/api/v1/tll/levels/',
                 '/api/v1/nationalities/ranking/',
             ],
         ]);
     }
 
     $pdo = api_db();
+
+    if ($segments === ['v1', 'tll', 'levels']) {
+        api_send(api_tll_levels($pdo));
+    }
 
     if ($segments === ['v1', 'list_information']) {
         api_send(api_list_information($pdo));
@@ -165,6 +170,41 @@ function api_dispatch(): never
     }
 
     api_error(404, 'API endpoint not found.');
+}
+
+// Compact, read-only data for the Geometry Dash integration.
+function api_tll_levels(PDO $pdo): array
+{
+    $levelId = api_query_string('level_id');
+    if ($levelId !== null && (preg_match('/^[1-9][0-9]{0,9}$/', $levelId) !== 1 || (int) $levelId > 2147483647)) {
+        api_error(422, 'Invalid Geometry Dash level ID.');
+    }
+
+    $sql = "SELECT list_key, position, name, level_id FROM demons
+            WHERE list_key IN ('main', 'challenge', 'platformer')
+              AND position > 0 AND level_id IS NOT NULL";
+    $params = [];
+    if ($levelId !== null) {
+        $sql .= ' AND level_id = :level_id';
+        $params[':level_id'] = $levelId;
+    }
+    $sql .= ' ORDER BY list_key, position, id';
+    $stmt = $pdo->prepare($sql);
+    $stmt->execute($params);
+
+    $lists = ['main' => [], 'challenge' => [], 'platformer' => []];
+    foreach ($stmt->fetchAll() as $row) {
+        $id = trim((string) $row['level_id']);
+        if (preg_match('/^[1-9][0-9]{0,9}$/', $id) !== 1 || (int) $id > 2147483647) {
+            continue;
+        }
+        $lists[$row['list_key']][] = [
+            'level_id' => (int) $id,
+            'position' => (int) $row['position'],
+            'name' => (string) $row['name'],
+        ];
+    }
+    return ['lists' => $lists];
 }
 
 function api_path_segments(): array

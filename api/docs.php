@@ -27,6 +27,13 @@ $sampleLevelJson = docs_pretty_json(docs_sample_level_object($sampleDemon));
 $endpoints = [
     [
         'method' => 'GET',
+        'path' => '/v1/tll/levels/',
+        'summary' => 'Geometry Dash level IDs and positions for Main, Challenge and Platformer. In-Completion is excluded.',
+        'query' => 'Optional level_id to filter across the three lists.',
+        'example' => $apiBase . '/v1/tll/levels/',
+    ],
+    [
+        'method' => 'GET',
         'path' => '/listed/',
         'summary' => 'Short listed demons endpoint. Same response format as Pointercrate listed demons.',
         'query' => 'name, name_contains, level_id, requirement, requirement__gt, requirement__lt, publisher_name, verifier_name, before, after, limit',
