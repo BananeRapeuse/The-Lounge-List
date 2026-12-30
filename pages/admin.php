@@ -755,6 +755,7 @@ if (method_is_post()) {
         }
         $id = (int) ($_POST['user_id'] ?? 0);
         $username = normalize_username((string) ($_POST['username'] ?? ''));
+        $previousUsername = normalize_username((string) ($_POST['previous_username'] ?? ''));
         $email = strtolower(trim((string) ($_POST['email'] ?? '')));
         $password = (string) ($_POST['new_password'] ?? '');
         $pdo = db();
@@ -788,6 +789,17 @@ if (method_is_post()) {
                 }
             }
             $oldName = (string) $target['username'];
+            if ($previousUsername !== '') {
+                if (!validate_username($previousUsername)) {
+                    throw new RuntimeException('Ancien nom invalide.');
+                }
+                $previousCheck = $pdo->prepare('SELECT id FROM users WHERE LOWER(username) = LOWER(:name) AND id <> :id LIMIT 1');
+                $previousCheck->execute([':name' => $previousUsername, ':id' => $id]);
+                if ($previousCheck->fetchColumn() !== false) {
+                    throw new RuntimeException('Cet ancien nom appartient déjà à un autre compte.');
+                }
+                user_rename_references($pdo, $id, $previousUsername, $username);
+            }
             user_rename_references($pdo, $id, $oldName, $username);
             $sql = 'UPDATE users SET username = :username, email = :email';
             $params = [':username' => $username, ':email' => $email !== '' ? $email : null, ':id' => $id];
@@ -5477,6 +5489,7 @@ $siteOwner = current_user() ?? [];
                                     <input type="hidden" name="user_id" value="<?= (int) $member['id'] ?>">
                                     <input type="hidden" name="users_q" value="<?= e($usersQuery) ?>">
                                     <label class="field"><span>Nom du compte</span><input name="username" value="<?= e((string) $member['username']) ?>" minlength="3" maxlength="24" required></label>
+                                    <label class="field"><span>Ancien nom pour réparer les records (facultatif)</span><input name="previous_username" minlength="3" maxlength="24" placeholder="Ancien pseudo si déjà renommé"></label>
                                     <label class="field"><span><?= e(t('common.email')) ?></span><input type="email" name="email" maxlength="120" value="<?= e((string) ($member['email'] ?? '')) ?>"></label>
                                     <label class="field"><span>Nouveau mot de passe</span><input type="password" name="new_password" autocomplete="new-password" minlength="8" maxlength="72" placeholder="Laisser vide pour conserver"></label>
                                     <button class="button blue hover small" type="submit">Enregistrer le compte</button>

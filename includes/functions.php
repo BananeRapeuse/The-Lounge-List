@@ -3554,16 +3554,18 @@ function validate_username(string $username): bool
 // Records store the player's username, so update those references with the account.
 function user_rename_references(PDO $pdo, int $userId, string $oldName, string $newName): void
 {
-    if ($oldName === $newName) {
-        return;
-    }
-    $stmt = $pdo->prepare('UPDATE completions SET player = :new_name WHERE LOWER(player) = LOWER(:old_name)');
-    $stmt->execute([':new_name' => $newName, ':old_name' => $oldName]);
-    $stmt = $pdo->prepare('UPDATE submissions SET player = :new_name WHERE submitted_by_user_id = :id OR (submitted_by_user_id IS NULL AND LOWER(player) = LOWER(:old_name))');
-    $stmt->execute([':new_name' => $newName, ':id' => $userId, ':old_name' => $oldName]);
-    foreach (['publisher', 'verifier'] as $field) {
-        $stmt = $pdo->prepare("UPDATE demons SET {$field} = :new_name WHERE {$field}_user_id = :id OR ({$field}_user_id IS NULL AND LOWER({$field}) = LOWER(:old_name))");
+    if ($oldName !== $newName && $oldName !== '') {
+        $stmt = $pdo->prepare('UPDATE completions SET player = :new_name WHERE LOWER(TRIM(player)) = LOWER(:old_name)');
+        $stmt->execute([':new_name' => $newName, ':old_name' => $oldName]);
+        $stmt = $pdo->prepare('UPDATE submissions SET player = :new_name WHERE submitted_by_user_id = :id OR (submitted_by_user_id IS NULL AND LOWER(TRIM(player)) = LOWER(:old_name))');
         $stmt->execute([':new_name' => $newName, ':id' => $userId, ':old_name' => $oldName]);
+    } else {
+        $stmt = $pdo->prepare('UPDATE submissions SET player = :new_name WHERE submitted_by_user_id = :id');
+        $stmt->execute([':new_name' => $newName, ':id' => $userId]);
+    }
+    foreach (['publisher', 'verifier'] as $field) {
+        $stmt = $pdo->prepare("UPDATE demons SET {$field} = :new_name WHERE {$field}_user_id = :id OR ({$field}_user_id IS NULL AND LOWER(TRIM({$field})) = LOWER(:old_name))");
+        $stmt->execute([':new_name' => $newName, ':id' => $userId, ':old_name' => $oldName !== '' ? $oldName : $newName]);
     }
 }
 
