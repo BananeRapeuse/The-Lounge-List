@@ -378,7 +378,8 @@ if (method_is_post()) {
         flash('success', t('account.email_pending_cancelled'));
         redirect('account.php');
     } elseif ($action === 'update_username') {
-        $newUsername = normalize_username((string) ($_POST['username'] ?? ''));
+        $spelling = trim((string) ($_POST['username'] ?? ''));
+        $newUsername = normalize_username($spelling);
 
         if (!validate_username($newUsername)) {
             $errors[] = t('auth.register.error_username');
@@ -399,8 +400,6 @@ if (method_is_post()) {
         }
 
         if ($errors === []) {
-            $displayNameRaw = normalize_display_name((string) ($user['display_name'] ?? ''));
-            $shouldFollowUsername = $displayNameRaw === '' || $displayNameRaw === (string) $user['username'];
             $pdo = db();
             try {
                 $pdo->beginTransaction();
@@ -410,13 +409,9 @@ if (method_is_post()) {
                 if ($oldUsername === false) {
                     throw new RuntimeException('Compte introuvable.');
                 }
-                $sql = 'UPDATE users SET username = :username';
-                if (users_has_display_name_column() && $shouldFollowUsername) {
-                    $sql .= ', display_name = NULL';
-                }
-                $update = $pdo->prepare($sql . ' WHERE id = :id');
+                $update = $pdo->prepare('UPDATE users SET username = :username WHERE id = :id');
                 $update->execute([':username' => $newUsername, ':id' => (int) $user['id']]);
-                user_rename_references($pdo, (int) $user['id'], (string) $oldUsername, $newUsername);
+                user_rename_references($pdo, (int) $user['id'], (string) $oldUsername, $newUsername, $spelling);
                 demonlist_sync_user_points($pdo);
                 $pdo->commit();
                 flash('success', t('account.success_username'));

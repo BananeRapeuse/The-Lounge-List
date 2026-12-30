@@ -743,8 +743,44 @@ function admin_notify_submission_submitter_discord(array $submission, string $de
     );
 }
 
+$repairSessionKey = app_session_key('player_repair');
 if (method_is_post()) {
     $action = (string) ($_POST['action'] ?? '');
+
+    if (in_array($action, ['owner_preview_repair', 'owner_apply_repair'], true)) {
+        $destination = admin_section_url('admin-player-repair');
+        if (!has_owner_access() || !validate_csrf($_POST['_token'] ?? null)) {
+            flash('error', t('flash.no_permission'));
+            redirect(admin_section_url('overview'));
+        }
+        require_once dirname(__DIR__) . '/includes/player_repair.php';
+        $preview = $_SESSION[$repairSessionKey] ?? null;
+        unset($_SESSION[$repairSessionKey]);
+        try {
+            if ($action === 'owner_preview_repair') {
+                $previous = trim((string) ($_POST['previous_username'] ?? ''));
+                $current = trim((string) ($_POST['current_username'] ?? ''));
+                $preview = player_repair_preview(db(), $previous, $current);
+                $preview['token'] = bin2hex(random_bytes(16));
+                $preview['owner'] = current_user_id();
+                $_SESSION[$repairSessionKey] = $preview;
+                $destination = admin_section_url('admin-player-repair', ['preview' => 1]);
+            } else {
+                if (!$preview || $preview['owner'] !== current_user_id()
+                    || !hash_equals($preview['token'], (string) ($_POST['preview_token'] ?? ''))) {
+                    throw new DomainException('Aperçu expiré. Relance la vérification.');
+                }
+                player_repair_apply(db(), $preview);
+                flash('success', 'Réparation terminée pour ' . $preview['current'] . '. Points recalculés sur les quatre listes.');
+            }
+        } catch (DomainException $error) {
+            flash('error', $error->getMessage());
+        } catch (Throwable $error) {
+            error_log('Player repair failed: ' . $error->getMessage());
+            flash('error', 'Impossible de terminer la réparation. Aucune modification enregistrée.');
+        }
+        redirect($destination);
+    }
 
     if ($action === 'owner_update_account') {
         $query = trim((string) ($_POST['users_q'] ?? ''));
@@ -754,8 +790,8 @@ if (method_is_post()) {
             redirect($destination);
         }
         $id = (int) ($_POST['user_id'] ?? 0);
-        $username = normalize_username((string) ($_POST['username'] ?? ''));
-        $previousUsername = normalize_username((string) ($_POST['previous_username'] ?? ''));
+        $spelling = trim((string) ($_POST['username'] ?? ''));
+        $username = normalize_username($spelling);
         $email = strtolower(trim((string) ($_POST['email'] ?? '')));
         $password = (string) ($_POST['new_password'] ?? '');
         $pdo = db();
@@ -789,18 +825,7 @@ if (method_is_post()) {
                 }
             }
             $oldName = (string) $target['username'];
-            if ($previousUsername !== '') {
-                if (!validate_username($previousUsername)) {
-                    throw new RuntimeException('Ancien nom invalide.');
-                }
-                $previousCheck = $pdo->prepare('SELECT id FROM users WHERE LOWER(username) = LOWER(:name) AND id <> :id LIMIT 1');
-                $previousCheck->execute([':name' => $previousUsername, ':id' => $id]);
-                if ($previousCheck->fetchColumn() !== false) {
-                    throw new RuntimeException('Cet ancien nom appartient déjà à un autre compte.');
-                }
-                user_rename_references($pdo, $id, $previousUsername, $username);
-            }
-            user_rename_references($pdo, $id, $oldName, $username);
+            user_rename_references($pdo, $id, $oldName, $username, $spelling);
             $sql = 'UPDATE users SET username = :username, email = :email';
             $params = [':username' => $username, ':email' => $email !== '' ? $email : null, ':id' => $id];
             if ($email !== (string) ($target['email'] ?? '')) {
@@ -3633,6 +3658,7 @@ $sectionCapability = [
     'admin-delete-level'         => $canManageLevels,
     'admin-user-management'      => $canManageUsers,
     'admin-record-management'    => $canManageRecords,
+    'admin-player-repair'        => has_owner_access(),
     'admin-ip-bans'              => $canManageUsers,
     'admin-pending-submissions'  => $canReviewSubmissions,
     'admin-reviewed-submissions' => $canReviewSubmissions,
@@ -3982,6 +4008,10 @@ render_header(t('admin.title'), 'admin');
                     <a class="admin-action-tile is-owner<?= $activeSection === 'admin-record-management' ? ' is-active' : '' ?>" href="<?= e(admin_section_url('admin-record-management')) ?>">
                         <span class="admin-action-title">Gestion des records</span>
                         <small>Modifier ou supprimer les records acceptés.</small>
+                    </a>
+                    <a class="admin-action-tile is-owner<?= $activeSection === 'admin-player-repair' ? ' is-active' : '' ?>" href="<?= e(admin_section_url('admin-player-repair')) ?>">
+                        <span class="admin-action-title">Réparer un pseudo</span>
+                        <small>Rattacher les runs et les vérifications après un changement de pseudo.</small>
                     </a>
                 </div>
             </div>
@@ -5489,11 +5519,11 @@ $siteOwner = current_user() ?? [];
                                     <input type="hidden" name="user_id" value="<?= (int) $member['id'] ?>">
                                     <input type="hidden" name="users_q" value="<?= e($usersQuery) ?>">
                                     <label class="field"><span>Nom du compte</span><input name="username" value="<?= e((string) $member['username']) ?>" minlength="3" maxlength="24" required></label>
-                                    <label class="field"><span>Ancien nom pour réparer les records (facultatif)</span><input name="previous_username" minlength="3" maxlength="24" placeholder="Ancien pseudo si déjà renommé"></label>
                                     <label class="field"><span><?= e(t('common.email')) ?></span><input type="email" name="email" maxlength="120" value="<?= e((string) ($member['email'] ?? '')) ?>"></label>
                                     <label class="field"><span>Nouveau mot de passe</span><input type="password" name="new_password" autocomplete="new-password" minlength="8" maxlength="72" placeholder="Laisser vide pour conserver"></label>
                                     <button class="button blue hover small" type="submit">Enregistrer le compte</button>
                                 </form>
+                                <a class="button white hover small" href="<?= e(admin_section_url('admin-player-repair', ['current_username' => $member['username']])) ?>">Réparer un pseudo</a>
                             <?php endif; ?>
                             <?php if ($canResetPasswords): ?>
                                 <form class="admin-user-reset-form" method="post" action="<?= e(admin_section_url('admin-user-management', $usersQuery !== '' ? ['users_q' => $usersQuery] : [])) ?>" style="display: inline;">
@@ -5641,6 +5671,55 @@ $siteOwner = current_user() ?? [];
             </form>
         </article>
     <?php endforeach; ?>
+</section>
+<?php endif; ?>
+
+<?php if ($activeSection === 'admin-player-repair'): ?>
+<?php
+$repair = isset($_GET['preview']) ? ($_SESSION[$repairSessionKey] ?? null) : null;
+if (($repair['owner'] ?? null) !== current_user_id()) {
+    $repair = null;
+}
+?>
+<section class="panel fade admin-tool-section" id="admin-player-repair">
+    <div class="panel-head">
+        <h2>Réparer un pseudo</h2>
+        <p>Pour un compte déjà renommé, retrouve les anciennes runs sur les quatre listes et mets à jour le nom public.</p>
+    </div>
+    <?php if ($repair): ?>
+        <article class="moderation-card">
+            <h3>Compte #<?= (int) $repair['id'] ?> · <?= e($repair['login']) ?></h3>
+            <p>Nom public actuel <strong><?= e(user_display_name_from_row($repair, 'login')) ?></strong> → <strong><?= e($repair['current']) ?></strong></p>
+            <p>Les données au nom de <strong><?= e($repair['previous']) ?></strong> et les références obsolètes de ce compte seront mises à jour.</p>
+            <ul>
+                <li><?= (int) $repair['changes']['records'] ?> records à corriger</li>
+                <li><?= (int) $repair['changes']['submissions'] ?> soumissions à corriger</li>
+                <li><?= (int) $repair['changes']['verifications'] ?> vérifications à rattacher</li>
+                <li><?= (int) $repair['changes']['publications'] ?> publications à rattacher</li>
+            </ul>
+            <p class="muted">Vérifie que les deux pseudos correspondent au même joueur. La confirmation remplace son nom public et recalcule les points des quatre listes, même si tous les compteurs sont à zéro.</p>
+            <form method="post" action="<?= e(admin_section_url('admin-player-repair')) ?>">
+                <input type="hidden" name="_token" value="<?= e(csrf_token()) ?>">
+                <input type="hidden" name="action" value="owner_apply_repair">
+                <input type="hidden" name="preview_token" value="<?= e($repair['token']) ?>">
+                <button class="button blue hover" type="submit">Confirmer la réparation</button>
+                <a class="button white hover" href="<?= e(admin_section_url('admin-player-repair', ['current_username' => $repair['current']])) ?>">Annuler</a>
+            </form>
+        </article>
+    <?php else: ?>
+        <form class="stack-form" method="post" action="<?= e(admin_section_url('admin-player-repair')) ?>">
+            <input type="hidden" name="_token" value="<?= e(csrf_token()) ?>">
+            <input type="hidden" name="action" value="owner_preview_repair">
+            <label class="field"><span>Ancien pseudo du compte</span>
+                <input name="previous_username" minlength="3" maxlength="40" required>
+            </label>
+            <label class="field"><span>Pseudo actuel du compte</span>
+                <input name="current_username" value="<?= e((string) ($_GET['current_username'] ?? '')) ?>" minlength="3" maxlength="40" required>
+                <small class="muted">Écris les majuscules comme tu souhaites les afficher sur le site. L’identifiant de connexion restera inchangé.</small>
+            </label>
+            <button class="button blue hover" type="submit">Voir l’aperçu</button>
+        </form>
+    <?php endif; ?>
 </section>
 <?php endif; ?>
 

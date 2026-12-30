@@ -1034,6 +1034,12 @@ function app_settings_table_ready(?PDO $pdo = null): bool
 
     try {
         $pdo = $pdo instanceof PDO ? $pdo : db();
+        // Even CREATE TABLE IF NOT EXISTS commits a MariaDB transaction implicitly.
+        if ($pdo->inTransaction()) {
+            $pdo->query('SELECT 1 FROM app_settings LIMIT 1');
+            $ready = true;
+            return $ready;
+        }
         $pdo->exec(
             "CREATE TABLE IF NOT EXISTS app_settings (
                 setting_key VARCHAR(80) PRIMARY KEY,
@@ -3551,9 +3557,17 @@ function validate_username(string $username): bool
     return (bool) preg_match('/^[a-zA-Z0-9_]{3,24}$/', $username);
 }
 
-// Records store the player's username, so update those references with the account.
-function user_rename_references(PDO $pdo, int $userId, string $oldName, string $newName): void
+// Keep the spelling entered by the player when their public name followed their login.
+function user_rename_references(PDO $pdo, int $userId, string $oldName, string $newName, ?string $spelling = null): void
 {
+    $spelling ??= $newName;
+    if (($oldName !== $newName || $spelling !== $oldName) && users_has_display_name_column($pdo)) {
+        $stmt = $pdo->prepare("UPDATE users SET display_name = :display
+            WHERE id = :id AND (display_name IS NULL OR TRIM(display_name) = ''
+                OR BINARY LOWER(TRIM(display_name)) = LOWER(:old_name))");
+        $stmt->execute([':display' => $spelling === $newName ? null : $spelling, ':id' => $userId, ':old_name' => $oldName]);
+    }
+
     if ($oldName !== $newName && $oldName !== '') {
         $stmt = $pdo->prepare('UPDATE completions SET player = :new_name WHERE LOWER(TRIM(player)) = LOWER(:old_name)');
         $stmt->execute([':new_name' => $newName, ':old_name' => $oldName]);
