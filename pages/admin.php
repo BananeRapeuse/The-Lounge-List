@@ -746,6 +746,145 @@ function admin_notify_submission_submitter_discord(array $submission, string $de
 if (method_is_post()) {
     $action = (string) ($_POST['action'] ?? '');
 
+    if ($action === 'owner_update_account') {
+        $query = trim((string) ($_POST['users_q'] ?? ''));
+        $destination = admin_section_url('admin-user-management', $query !== '' ? ['users_q' => $query] : []);
+        if (!has_owner_access() || !validate_csrf($_POST['_token'] ?? null)) {
+            flash('error', t('flash.no_permission'));
+            redirect($destination);
+        }
+        $id = (int) ($_POST['user_id'] ?? 0);
+        $username = normalize_username((string) ($_POST['username'] ?? ''));
+        $email = strtolower(trim((string) ($_POST['email'] ?? '')));
+        $password = (string) ($_POST['new_password'] ?? '');
+        $pdo = db();
+        try {
+            if ($id < 1 || !validate_username($username)) {
+                throw new RuntimeException('Le nom doit contenir 3 à 24 lettres, chiffres ou underscores.');
+            }
+            if ($email !== '' && (strlen($email) > 120 || filter_var($email, FILTER_VALIDATE_EMAIL) === false)) {
+                throw new RuntimeException('Adresse e-mail invalide.');
+            }
+            if ($password !== '' && (strlen($password) < 8 || strlen($password) > 72)) {
+                throw new RuntimeException('Le mot de passe doit contenir entre 8 et 72 octets.');
+            }
+            $pdo->beginTransaction();
+            $lookup = $pdo->prepare('SELECT id, username, email FROM users WHERE id = :id FOR UPDATE');
+            $lookup->execute([':id' => $id]);
+            $target = $lookup->fetch();
+            if ($target === false) {
+                throw new RuntimeException('Compte introuvable.');
+            }
+            $duplicate = $pdo->prepare('SELECT id FROM users WHERE LOWER(username) = LOWER(:name) AND id <> :id LIMIT 1');
+            $duplicate->execute([':name' => $username, ':id' => $id]);
+            if ($duplicate->fetchColumn() !== false) {
+                throw new RuntimeException('Ce nom est déjà utilisé.');
+            }
+            if ($email !== '') {
+                $emailCheck = $pdo->prepare('SELECT id FROM users WHERE id <> :id AND (LOWER(email) = :email OR LOWER(pending_email) = :pending_email) LIMIT 1');
+                $emailCheck->execute([':id' => $id, ':email' => $email, ':pending_email' => $email]);
+                if ($emailCheck->fetchColumn() !== false) {
+                    throw new RuntimeException('Cette adresse e-mail est déjà utilisée.');
+                }
+            }
+            $oldName = (string) $target['username'];
+            user_rename_references($pdo, $id, $oldName, $username);
+            $sql = 'UPDATE users SET username = :username, email = :email';
+            $params = [':username' => $username, ':email' => $email !== '' ? $email : null, ':id' => $id];
+            if ($email !== (string) ($target['email'] ?? '')) {
+                $sql .= ', email_verified_at = NULL, pending_email = NULL, verify_token_hash = NULL, verify_token_expires_at = NULL, reset_token_hash = NULL, reset_token_expires_at = NULL';
+            }
+            if ($password !== '') {
+                $sql .= ', password_hash = :password_hash, reset_token_hash = NULL, reset_token_expires_at = NULL';
+                $params[':password_hash'] = password_hash($password, PASSWORD_DEFAULT);
+                $revoke = $pdo->prepare('DELETE FROM user_remember_tokens WHERE user_id = :id');
+                $revoke->execute([':id' => $id]);
+            }
+            $update = $pdo->prepare($sql . ' WHERE id = :id');
+            $update->execute($params);
+            demonlist_sync_user_points($pdo);
+            $pdo->commit();
+            if ($password !== '' && $id === current_user_id()) {
+                remember_token_issue($id);
+                $_SESSION[app_session_key('password_fingerprint')] = hash('sha256', (string) $params[':password_hash']);
+            }
+            flash('success', 'Compte mis à jour.');
+        } catch (Throwable $error) {
+            if ($pdo->inTransaction()) {
+                $pdo->rollBack();
+            }
+            flash('error', $error instanceof PDOException ? 'Impossible de modifier ce compte. Vérifie les noms et adresses utilisés.' : $error->getMessage());
+        }
+        redirect($destination);
+    }
+
+    if (in_array($action, ['owner_update_record', 'owner_delete_record'], true)) {
+        $recordQuery = substr(trim((string) ($_POST['record_q'] ?? '')), 0, 120);
+        $recordPage = max(1, min(100000, (int) ($_POST['record_page'] ?? 1)));
+        $destination = admin_section_url('admin-record-management', ['record_q' => $recordQuery, 'page' => $recordPage]);
+        if (!has_owner_access() || !validate_csrf($_POST['_token'] ?? null)) {
+            flash('error', t('flash.no_permission'));
+            redirect($destination);
+        }
+        $id = (int) ($_POST['record_id'] ?? 0);
+        $pdo = db();
+        try {
+            $pdo->beginTransaction();
+            $lookup = $pdo->prepare('SELECT c.*, d.list_key AS level_list FROM completions c JOIN demons d ON d.id = c.demon_id WHERE c.id = :id FOR UPDATE');
+            $lookup->execute([':id' => $id]);
+            $record = $lookup->fetch();
+            if ($record === false) {
+                throw new RuntimeException('Record introuvable.');
+            }
+            if ($action === 'owner_delete_record') {
+                $delete = $pdo->prepare('DELETE FROM completions WHERE id = :id');
+                $delete->execute([':id' => $id]);
+            } else {
+                $player = normalize_username((string) ($_POST['player'] ?? ''));
+                $endInput = trim((string) ($_POST['progress'] ?? ''));
+                $startInput = trim((string) ($_POST['progress_start'] ?? '0'));
+                $enjoymentInput = trim((string) ($_POST['enjoyment'] ?? ''));
+                $video = trim((string) ($_POST['video_url'] ?? ''));
+                $notes = trim((string) ($_POST['notes'] ?? ''));
+                $isIcl = demonlist_normalize_list((string) $record['list_key']) === 'incompletion';
+                if (!ctype_digit($endInput) || !ctype_digit($startInput) || (int) $endInput < 1 || (int) $endInput > 100
+                    || (int) $startInput >= (int) $endInput || (!$isIcl && (int) $startInput !== 0)) {
+                    throw new RuntimeException('Progression invalide. Le départ doit précéder l’arrivée.');
+                }
+                if ($enjoymentInput !== '' && (!ctype_digit($enjoymentInput) || (int) $enjoymentInput > 10)) {
+                    throw new RuntimeException('La note doit être comprise entre 0 et 10.');
+                }
+                if (!valid_http_url($video) || strlen($video) > 255) {
+                    throw new RuntimeException('Lien de preuve invalide.');
+                }
+                $playerLookup = $pdo->prepare('SELECT username FROM users WHERE LOWER(username) = LOWER(:player) LIMIT 1');
+                $playerLookup->execute([':player' => $player]);
+                $canonicalPlayer = $playerLookup->fetchColumn();
+                if ($canonicalPlayer === false && strcasecmp((string) $record['player'], $player) !== 0) {
+                    throw new RuntimeException('Joueur introuvable.');
+                }
+                $runType = $isIcl && (int) $startInput > 0 ? 'startpos' : 'from_zero';
+                $update = $pdo->prepare('UPDATE completions SET player = :player, video_url = :video, progress = :progress,
+                    progress_start = :start, run_type = :run_type, enjoyment = :enjoyment, notes = :notes WHERE id = :id');
+                $update->execute([
+                    ':player' => $canonicalPlayer !== false ? $canonicalPlayer : $record['player'],
+                    ':video' => $video, ':progress' => (int) $endInput, ':start' => (int) $startInput,
+                    ':run_type' => $runType, ':enjoyment' => $enjoymentInput !== '' ? (int) $enjoymentInput : null,
+                    ':notes' => $notes !== '' ? $notes : null, ':id' => $id,
+                ]);
+            }
+            demonlist_sync_user_points($pdo);
+            $pdo->commit();
+            flash('success', $action === 'owner_delete_record' ? 'Record supprimé.' : 'Record modifié.');
+        } catch (Throwable $error) {
+            if ($pdo->inTransaction()) {
+                $pdo->rollBack();
+            }
+            flash('error', $error instanceof PDOException ? 'Impossible de modifier ce record. Une entrée existe peut-être déjà pour ce joueur.' : $error->getMessage());
+        }
+        redirect($destination);
+    }
+
     if ($action === 'save_site_settings') {
         if (!has_owner_access()) {
             flash('error', t('flash.no_permission'));
@@ -962,11 +1101,29 @@ if (method_is_post()) {
             }
             $updateSql .= ' WHERE id = :id AND role = "owner"';
             $update = $pdo->prepare($updateSql);
-            $update->execute($parameters);
+            $pdo->beginTransaction();
+            try {
+                $ownerLookup = $pdo->prepare('SELECT username FROM users WHERE id = :id AND role = "owner" FOR UPDATE');
+                $ownerLookup->execute([':id' => $userId]);
+                $oldOwnerName = $ownerLookup->fetchColumn();
+                if ($oldOwnerName === false) {
+                    throw new RuntimeException('Compte owner introuvable.');
+                }
+                $update->execute($parameters);
+                user_rename_references($pdo, $userId, (string) $oldOwnerName, $username);
+                demonlist_sync_user_points($pdo);
+                $pdo->commit();
+            } catch (Throwable $error) {
+                if ($pdo->inTransaction()) {
+                    $pdo->rollBack();
+                }
+                throw $error;
+            }
             if ($newPassword !== '') {
                 remember_tokens_revoke_user($userId);
                 if ($userId === (int) (current_user()['id'] ?? 0)) {
                     remember_token_issue($userId);
+                    $_SESSION[app_session_key('password_fingerprint')] = hash('sha256', (string) $parameters[':password_hash']);
                 }
             }
             flash('success', t('admin.site_settings_owner_saved'));
@@ -2064,6 +2221,7 @@ if (method_is_post()) {
         $clearDescription = !empty($_POST['clear_description']);
         $videoUrlInput = trim((string) ($_POST['video_url'] ?? ''));
         $thumbnailInput = trim((string) ($_POST['thumbnail_url'] ?? ''));
+        $resetThumbnail = !empty($_POST['reset_thumbnail']);
         $levelIdInput = trim((string) ($_POST['level_id'] ?? ''));
         $levelLengthInput = trim((string) ($_POST['level_length'] ?? ''));
         $songInput = trim((string) ($_POST['song'] ?? ''));
@@ -2098,6 +2256,9 @@ if (method_is_post()) {
         }
         if ($thumbnailInput !== '' && !valid_thumbnail_url($thumbnailInput)) {
             $errors[] = 'Thumbnail URL must be valid.';
+        }
+        if ($resetThumbnail && $thumbnailInput !== '') {
+            $errors[] = 'Choisis une miniature personnalisée ou la miniature YouTube par défaut.';
         }
         if (!in_array($legacyStatus, ['keep', 'normal', 'legacy'], true)) {
             $errors[] = 'Invalid legacy status option.';
@@ -2205,7 +2366,10 @@ if (method_is_post()) {
                 ? admin_user_id_by_username($pdo, $finalVerifier)
                 : ($currentVerifierUserId > 0 ? $currentVerifierUserId : null);
             $finalVideoUrl = $videoUrlInput !== '' ? $videoUrlInput : (string) $target['video_url'];
-            $finalThumbnail = $thumbnailInput !== '' ? $thumbnailInput : (string) ($target['thumbnail_url'] ?? '');
+            $finalThumbnail = $resetThumbnail ? '' : ($thumbnailInput !== '' ? $thumbnailInput : (string) ($target['thumbnail_url'] ?? ''));
+            if ($resetThumbnail && youtube_video_id($finalVideoUrl) === null) {
+                throw new RuntimeException('La vidéo de vérification doit être une vidéo YouTube pour utiliser sa miniature.');
+            }
             $finalLevelId = $levelIdInput !== '' ? $levelIdInput : (string) ($target['level_id'] ?? '');
             $finalLevelLength = $levelLengthInput !== '' ? $levelLengthInput : (string) ($target['level_length'] ?? '');
             $finalSong = $songInput !== '' ? $songInput : (string) ($target['song'] ?? '');
@@ -2876,6 +3040,9 @@ if (method_is_post()) {
 
             $currentRole = (string) $target['role'];
             $currentRoleNormalized = normalize_user_role($currentRole);
+            if ($currentRoleNormalized === 'owner' && !has_owner_access()) {
+                throw new RuntimeException(t('flash.no_permission'));
+            }
             $currentBanned = (int) ($target['is_banned'] ?? 0) === 1 ? 1 : 0;
             $currentCommentsDisabled = (int) ($target['comments_disabled'] ?? 0) === 1 ? 1 : 0;
 
@@ -3020,7 +3187,7 @@ if (method_is_post()) {
         redirect(admin_section_url('admin-ip-bans'));
     }
 
-    if ($action === 'reset_password' && can_reset_passwords()) {
+    if ($action === 'reset_password' && has_owner_access()) {
         $usersQueryRedirect = trim((string) ($_POST['users_q'] ?? ''));
         $redirectTarget = admin_section_url(
             'admin-user-management',
@@ -3058,6 +3225,10 @@ if (method_is_post()) {
                 ':id' => $userId,
             ]);
             remember_tokens_revoke_user($userId);
+            if ($userId === current_user_id()) {
+                remember_token_issue($userId);
+                $_SESSION[app_session_key('password_fingerprint')] = hash('sha256', $passwordHash);
+            }
 
             if (users_has_login_lockout_columns()) {
                 login_clear_failed_attempts($userId);
@@ -3422,9 +3593,10 @@ $canManageUserRoles = can_manage_user_roles();
 $canManageBadges = can_manage_badges();
 $canManageTags = can_manage_levels();
 $canModerateLevelComments = can_moderate_level_comments();
-$canResetPasswords = can_reset_passwords();
 $canManageUpdates = has_owner_access();
 $canManageSiteSettings = has_owner_access();
+$canManageRecords = has_owner_access();
+$canResetPasswords = has_owner_access();
 
 $hasGeneralQuickActions = $canManageLevels
     || $canManageUsers
@@ -3448,6 +3620,7 @@ $sectionCapability = [
     'admin-edit-level'           => $canManageLevels,
     'admin-delete-level'         => $canManageLevels,
     'admin-user-management'      => $canManageUsers,
+    'admin-record-management'    => $canManageRecords,
     'admin-ip-bans'              => $canManageUsers,
     'admin-pending-submissions'  => $canReviewSubmissions,
     'admin-reviewed-submissions' => $canReviewSubmissions,
@@ -3485,6 +3658,29 @@ if ($activeSection === 'admin-reviewed-submissions') {
                              WHERE s.status <> "pending"
                              ORDER BY s.reviewed_at DESC
                              LIMIT 30')->fetchAll();
+}
+
+$managedRecords = [];
+$recordQuery = '';
+$recordPage = 1;
+$recordHasNext = false;
+if ($activeSection === 'admin-record-management') {
+    $recordQuery = substr(trim((string) ($_GET['record_q'] ?? '')), 0, 120);
+    $recordPage = max(1, min(100000, (int) ($_GET['page'] ?? 1)));
+    $recordStmt = $adminPdo->prepare('SELECT c.*, d.name AS level_name FROM completions c
+        JOIN demons d ON d.id = c.demon_id
+        WHERE (:empty_query = 1 OR c.player LIKE :player_query OR d.name LIKE :level_query)
+        ORDER BY c.id DESC LIMIT 51 OFFSET :offset');
+    $recordStmt->bindValue(':empty_query', $recordQuery === '' ? 1 : 0, PDO::PARAM_INT);
+    $recordStmt->bindValue(':player_query', '%' . $recordQuery . '%');
+    $recordStmt->bindValue(':level_query', '%' . $recordQuery . '%');
+    $recordStmt->bindValue(':offset', ($recordPage - 1) * 50, PDO::PARAM_INT);
+    $recordStmt->execute();
+    $managedRecords = $recordStmt->fetchAll();
+    $recordHasNext = count($managedRecords) > 50;
+    if ($recordHasNext) {
+        array_pop($managedRecords);
+    }
 }
 
 $topOnePoints = 0.0;
@@ -3550,7 +3746,9 @@ $usersQuery = function_exists('mb_substr')
     : (string) substr($usersQuery, 0, 80);
 
 $users = [];
-if ($activeSection === 'admin-user-management' && $usersQuery !== '') {
+$usersPage = max(1, min(100000, (int) ($_GET['users_page'] ?? 1)));
+$usersHasNext = false;
+if ($activeSection === 'admin-user-management' && ($usersQuery !== '' || has_owner_access())) {
     $usersSelectFields = [
         'id',
         'username',
@@ -3566,12 +3764,20 @@ if ($activeSection === 'admin-user-management' && $usersQuery !== '') {
     ];
     $usersSql = 'SELECT ' . implode(', ', $usersSelectFields) . '
                  FROM users
-                 WHERE username LIKE :users_query
+                 WHERE (:empty_query = 1 OR username LIKE :users_query OR email LIKE :email_query)
                  ORDER BY created_at DESC
-                 LIMIT 20';
+                 LIMIT 51 OFFSET :offset';
     $usersStmt = $adminPdo->prepare($usersSql);
-    $usersStmt->execute([':users_query' => '%' . $usersQuery . '%']);
+    $usersStmt->bindValue(':empty_query', $usersQuery === '' ? 1 : 0, PDO::PARAM_INT);
+    $usersStmt->bindValue(':users_query', '%' . $usersQuery . '%');
+    $usersStmt->bindValue(':email_query', '%' . $usersQuery . '%');
+    $usersStmt->bindValue(':offset', ($usersPage - 1) * 50, PDO::PARAM_INT);
+    $usersStmt->execute();
     $users = $usersStmt->fetchAll();
+    $usersHasNext = count($users) > 50;
+    if ($usersHasNext) {
+        array_pop($users);
+    }
 }
 
 $ipBans = [];
@@ -3752,6 +3958,18 @@ render_header(t('admin.title'), 'admin');
                     <a class="admin-action-tile<?= $activeSection === 'admin-reviewed-submissions' ? ' is-active' : '' ?>" href="<?= e(admin_section_url('admin-reviewed-submissions')) ?>">
                         <span class="admin-action-title"><?= e(t('admin.recently_reviewed')) ?></span>
                         <small><?= e(t('admin.recently_reviewed_desc')) ?></small>
+                    </a>
+                </div>
+            </div>
+        <?php endif; ?>
+
+        <?php if ($canManageRecords): ?>
+            <div class="admin-action-group admin-action-group-owner">
+                <h3 class="admin-action-group-title"><?= e(t('admin.restricted')) ?></h3>
+                <div class="admin-quick-actions">
+                    <a class="admin-action-tile is-owner<?= $activeSection === 'admin-record-management' ? ' is-active' : '' ?>" href="<?= e(admin_section_url('admin-record-management')) ?>">
+                        <span class="admin-action-title">Gestion des records</span>
+                        <small>Modifier ou supprimer les records acceptés.</small>
                     </a>
                 </div>
             </div>
@@ -4985,6 +5203,12 @@ $siteOwner = current_user() ?? [];
             </label>
         </div>
 
+        <label class="cb-container" style="text-align: left; margin-top: 6px;">
+            <input type="checkbox" name="reset_thumbnail" value="1">
+            <span class="checkmark"></span>
+            Remettre la miniature par défaut de la vidéo YouTube
+        </label>
+
         <label class="field">
             <span><?= e(t('admin.level_description_optional')) ?></span>
             <textarea name="description" maxlength="1000" placeholder="<?= e(t('admin.keep_current_long')) ?>"></textarea>
@@ -5158,7 +5382,7 @@ $siteOwner = current_user() ?? [];
                 </tr>
             </thead>
             <tbody id="admin-user-table-body">
-                <?php if ($usersQuery === ''): ?>
+                <?php if ($usersQuery === '' && !has_owner_access()): ?>
                     <tr><td colspan="11" class="muted"><?= e(t('admin.load_users_hint')) ?></td></tr>
                 <?php elseif ($users === []): ?>
                     <tr><td colspan="11" class="muted"><?= e(t('admin.no_users_found', ['query' => $usersQuery])) ?></td></tr>
@@ -5246,6 +5470,18 @@ $siteOwner = current_user() ?? [];
 
                                 <button class="button blue hover small" type="submit"><?= e(t('common.save')) ?></button>
                             </form>
+                            <?php if (has_owner_access()): ?>
+                                <form class="stack-form" method="post" action="<?= e(admin_section_url('admin-user-management', ['users_q' => $usersQuery])) ?>">
+                                    <input type="hidden" name="_token" value="<?= e(csrf_token()) ?>">
+                                    <input type="hidden" name="action" value="owner_update_account">
+                                    <input type="hidden" name="user_id" value="<?= (int) $member['id'] ?>">
+                                    <input type="hidden" name="users_q" value="<?= e($usersQuery) ?>">
+                                    <label class="field"><span>Nom du compte</span><input name="username" value="<?= e((string) $member['username']) ?>" minlength="3" maxlength="24" required></label>
+                                    <label class="field"><span><?= e(t('common.email')) ?></span><input type="email" name="email" maxlength="120" value="<?= e((string) ($member['email'] ?? '')) ?>"></label>
+                                    <label class="field"><span>Nouveau mot de passe</span><input type="password" name="new_password" autocomplete="new-password" minlength="8" maxlength="72" placeholder="Laisser vide pour conserver"></label>
+                                    <button class="button blue hover small" type="submit">Enregistrer le compte</button>
+                                </form>
+                            <?php endif; ?>
                             <?php if ($canResetPasswords): ?>
                                 <form class="admin-user-reset-form" method="post" action="<?= e(admin_section_url('admin-user-management', $usersQuery !== '' ? ['users_q' => $usersQuery] : [])) ?>" style="display: inline;">
                                     <input type="hidden" name="_token" value="<?= e(csrf_token()) ?>">
@@ -5276,6 +5512,10 @@ $siteOwner = current_user() ?? [];
                 <?php endforeach; ?>
             </tbody>
         </table>
+    </div>
+    <div class="homepage-tool-actions">
+        <?php if ($usersPage > 1): ?><a class="button white hover" href="<?= e(admin_section_url('admin-user-management', ['users_q' => $usersQuery, 'users_page' => $usersPage - 1])) ?>">Précédent</a><?php endif; ?>
+        <?php if ($usersHasNext): ?><a class="button white hover" href="<?= e(admin_section_url('admin-user-management', ['users_q' => $usersQuery, 'users_page' => $usersPage + 1])) ?>">Suivant</a><?php endif; ?>
     </div>
 </section>
 <?php endif; ?>
@@ -5388,6 +5628,53 @@ $siteOwner = current_user() ?? [];
             </form>
         </article>
     <?php endforeach; ?>
+</section>
+<?php endif; ?>
+
+<?php if ($activeSection === 'admin-record-management'): ?>
+<section class="panel fade admin-tool-section" id="admin-record-management">
+    <div class="panel-head"><h2>Gestion des records</h2><p>Modifier ou supprimer les records déjà acceptés.</p></div>
+    <form class="stack-form" method="get" action="<?= e(base_url('admin.php')) ?>">
+        <input type="hidden" name="section" value="admin-record-management">
+        <label class="field"><span>Joueur ou niveau</span><input name="record_q" value="<?= e($recordQuery) ?>" maxlength="120"></label>
+        <button class="button blue hover" type="submit"><?= e(t('common.search')) ?></button>
+    </form>
+    <?php if ($managedRecords === []): ?><p class="muted">Aucun record trouvé.</p><?php endif; ?>
+    <?php foreach ($managedRecords as $record): ?>
+        <article class="moderation-card">
+            <h3>#<?= (int) $record['id'] ?> · <?= e((string) $record['level_name']) ?> · <?= e(demonlist_list_label((string) $record['list_key'])) ?></h3>
+            <form class="stack-form" method="post" action="<?= e(admin_section_url('admin-record-management')) ?>">
+                <input type="hidden" name="_token" value="<?= e(csrf_token()) ?>">
+                <input type="hidden" name="action" value="owner_update_record">
+                <input type="hidden" name="record_id" value="<?= (int) $record['id'] ?>">
+                <input type="hidden" name="record_q" value="<?= e($recordQuery) ?>">
+                <input type="hidden" name="record_page" value="<?= $recordPage ?>">
+                <label class="field"><span>Joueur</span><input name="player" value="<?= e((string) $record['player']) ?>" required></label>
+                <?php if (demonlist_normalize_list((string) $record['list_key']) === 'incompletion'): ?>
+                    <label class="field"><span>Départ (%)</span><input type="number" name="progress_start" min="0" max="99" value="<?= (int) $record['progress_start'] ?>" required></label>
+                <?php else: ?>
+                    <input type="hidden" name="progress_start" value="0">
+                <?php endif; ?>
+                <label class="field"><span>Arrivée (%)</span><input type="number" name="progress" min="1" max="100" value="<?= (int) $record['progress'] ?>" required></label>
+                <label class="field"><span>Lien de preuve</span><input type="url" name="video_url" maxlength="255" value="<?= e((string) $record['video_url']) ?>" required></label>
+                <label class="field"><span>Enjoyment / 10</span><input type="number" name="enjoyment" min="0" max="10" value="<?= e((string) ($record['enjoyment'] ?? '')) ?>"></label>
+                <label class="field"><span>Notes</span><textarea name="notes"><?= e((string) ($record['notes'] ?? '')) ?></textarea></label>
+                <button class="button blue hover" type="submit"><?= e(t('common.save')) ?></button>
+            </form>
+            <form method="post" action="<?= e(admin_section_url('admin-record-management')) ?>">
+                <input type="hidden" name="_token" value="<?= e(csrf_token()) ?>">
+                <input type="hidden" name="action" value="owner_delete_record">
+                <input type="hidden" name="record_id" value="<?= (int) $record['id'] ?>">
+                <input type="hidden" name="record_q" value="<?= e($recordQuery) ?>">
+                <input type="hidden" name="record_page" value="<?= $recordPage ?>">
+                <button class="button danger hover" type="submit" data-confirm="Supprimer définitivement ce record ?"><?= e(t('common.remove')) ?></button>
+            </form>
+        </article>
+    <?php endforeach; ?>
+    <div class="homepage-tool-actions">
+        <?php if ($recordPage > 1): ?><a class="button white hover" href="<?= e(admin_section_url('admin-record-management', ['record_q' => $recordQuery, 'page' => $recordPage - 1])) ?>">Précédent</a><?php endif; ?>
+        <?php if ($recordHasNext): ?><a class="button white hover" href="<?= e(admin_section_url('admin-record-management', ['record_q' => $recordQuery, 'page' => $recordPage + 1])) ?>">Suivant</a><?php endif; ?>
+    </div>
 </section>
 <?php endif; ?>
 

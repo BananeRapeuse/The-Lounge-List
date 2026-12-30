@@ -3551,6 +3551,22 @@ function validate_username(string $username): bool
     return (bool) preg_match('/^[a-zA-Z0-9_]{3,24}$/', $username);
 }
 
+// Records store the player's username, so update those references with the account.
+function user_rename_references(PDO $pdo, int $userId, string $oldName, string $newName): void
+{
+    if ($oldName === $newName) {
+        return;
+    }
+    $stmt = $pdo->prepare('UPDATE completions SET player = :new_name WHERE LOWER(player) = LOWER(:old_name)');
+    $stmt->execute([':new_name' => $newName, ':old_name' => $oldName]);
+    $stmt = $pdo->prepare('UPDATE submissions SET player = :new_name WHERE submitted_by_user_id = :id OR (submitted_by_user_id IS NULL AND LOWER(player) = LOWER(:old_name))');
+    $stmt->execute([':new_name' => $newName, ':id' => $userId, ':old_name' => $oldName]);
+    foreach (['publisher', 'verifier'] as $field) {
+        $stmt = $pdo->prepare("UPDATE demons SET {$field} = :new_name WHERE {$field}_user_id = :id OR ({$field}_user_id IS NULL AND LOWER({$field}) = LOWER(:old_name))");
+        $stmt->execute([':new_name' => $newName, ':id' => $userId, ':old_name' => $oldName]);
+    }
+}
+
 function normalize_display_name(string $displayName): string
 {
     $collapsed = preg_replace('/\s+/u', ' ', trim($displayName));
@@ -3754,12 +3770,6 @@ function current_user(): ?array
         }
     }
 
-    $rememberCookie = (string) ($_COOKIE[remember_cookie_name()] ?? '');
-    $rememberSelector = (string) ($_SESSION[app_session_key('remember_selector')] ?? '');
-    if ($rememberSelector === '' && preg_match('/^[a-f0-9]{32}:[a-f0-9]{64}$/', $rememberCookie) !== 1) {
-        remember_token_issue($userId);
-    }
-
     try {
         $selectFields = [
             'id',
@@ -3790,6 +3800,19 @@ function current_user(): ?array
         if ($row === false) {
             unset($_SESSION[$userIdKey], $_SESSION[$contextKey], $_SESSION['user_id']);
             return null;
+        }
+
+        $fingerprintKey = app_session_key('password_fingerprint');
+        $fingerprint = hash('sha256', (string) $row['password_hash']);
+        if (isset($_SESSION[$fingerprintKey]) && !hash_equals((string) $_SESSION[$fingerprintKey], $fingerprint)) {
+            unset($_SESSION[$userIdKey], $_SESSION[$contextKey], $_SESSION[$fingerprintKey], $_SESSION[app_session_key('remember_selector')]);
+            return null;
+        }
+        $_SESSION[$fingerprintKey] = $fingerprint;
+        $rememberCookie = (string) ($_COOKIE[remember_cookie_name()] ?? '');
+        $rememberSelector = (string) ($_SESSION[app_session_key('remember_selector')] ?? '');
+        if ($rememberSelector === '' && preg_match('/^[a-f0-9]{32}:[a-f0-9]{64}$/', $rememberCookie) !== 1) {
+            remember_token_issue($userId);
         }
 
         $user = $row;
@@ -3908,6 +3931,9 @@ function login_user(array $user): void
     unset($_SESSION['user_id']);
     $_SESSION[app_session_key('auth_context')] = app_session_scope();
     $_SESSION[app_session_key('user_id')] = (int) $user['id'];
+    if (isset($user['password_hash'])) {
+        $_SESSION[app_session_key('password_fingerprint')] = hash('sha256', (string) $user['password_hash']);
+    }
     remember_token_issue((int) $user['id']);
 }
 
@@ -3917,6 +3943,7 @@ function logout_user(): void
     unset(
         $_SESSION[app_session_key('user_id')],
         $_SESSION[app_session_key('auth_context')],
+        $_SESSION[app_session_key('password_fingerprint')],
         $_SESSION['user_id']
     );
 }

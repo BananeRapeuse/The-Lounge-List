@@ -401,21 +401,31 @@ if (method_is_post()) {
         if ($errors === []) {
             $displayNameRaw = normalize_display_name((string) ($user['display_name'] ?? ''));
             $shouldFollowUsername = $displayNameRaw === '' || $displayNameRaw === (string) $user['username'];
-
-            if (users_has_display_name_column() && $shouldFollowUsername) {
-                $update = db()->prepare('UPDATE users SET username = :username, display_name = NULL WHERE id = :id');
-                $update->execute([
-                    ':username' => $newUsername,
-                    ':id' => (int) $user['id'],
-                ]);
-            } else {
-                $update = db()->prepare('UPDATE users SET username = :username WHERE id = :id');
-                $update->execute([
-                    ':username' => $newUsername,
-                    ':id' => (int) $user['id'],
-                ]);
+            $pdo = db();
+            try {
+                $pdo->beginTransaction();
+                $lock = $pdo->prepare('SELECT username FROM users WHERE id = :id FOR UPDATE');
+                $lock->execute([':id' => (int) $user['id']]);
+                $oldUsername = $lock->fetchColumn();
+                if ($oldUsername === false) {
+                    throw new RuntimeException('Compte introuvable.');
+                }
+                $sql = 'UPDATE users SET username = :username';
+                if (users_has_display_name_column() && $shouldFollowUsername) {
+                    $sql .= ', display_name = NULL';
+                }
+                $update = $pdo->prepare($sql . ' WHERE id = :id');
+                $update->execute([':username' => $newUsername, ':id' => (int) $user['id']]);
+                user_rename_references($pdo, (int) $user['id'], (string) $oldUsername, $newUsername);
+                demonlist_sync_user_points($pdo);
+                $pdo->commit();
+                flash('success', t('account.success_username'));
+            } catch (Throwable) {
+                if ($pdo->inTransaction()) {
+                    $pdo->rollBack();
+                }
+                flash('error', t('account.error_username_failed'));
             }
-            flash('success', t('account.success_username'));
             redirect('account.php');
         } else {
             flash('error', implode(' ', $errors));
@@ -443,13 +453,15 @@ if (method_is_post()) {
         }
 
         if ($errors === []) {
+            $newPasswordHash = password_hash($newPassword, PASSWORD_DEFAULT);
             $update = db()->prepare('UPDATE users SET password_hash = :password_hash WHERE id = :id');
             $update->execute([
-                ':password_hash' => password_hash($newPassword, PASSWORD_DEFAULT),
+                ':password_hash' => $newPasswordHash,
                 ':id' => (int) $user['id'],
             ]);
             remember_tokens_revoke_user((int) $user['id']);
             remember_token_issue((int) $user['id']);
+            $_SESSION[app_session_key('password_fingerprint')] = hash('sha256', $newPasswordHash);
             flash('success', t('account.success_password'));
             redirect('account.php');
         } else {
